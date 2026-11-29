@@ -254,7 +254,7 @@ asks to change them (`session.switchAgent`, `session.switchModel`).
 **New session:** prefer the guarded helper:
 
 ```sh
-~/.config/opencode/skills/session-coordination/scripts/sessions start --directory /abs/worktree --agent direct --title 'Bounded outcome' \
+~/.config/opencode/skills/session-coordination/scripts/sessions start --directory /abs/worktree --agent lead --title 'Bounded outcome' \
   --model provider/model#high - <<'EOF'
 Objective, scope, acceptance, and exact authority go here.
 EOF
