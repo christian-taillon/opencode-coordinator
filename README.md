@@ -1,48 +1,102 @@
 # OpenCode Session Coordinator
 
-See what needs attention across projects, then inspect or continue the owning
-session only when requested.
+See which OpenCode sessions need attention, inspect their work, and continue it
+in the session that owns it. The owning session edits, tests, and handles Git.
+The bundle uses OpenCode’s existing server.
 
-The coordinator finds the session that owns the work. That session does the
-editing, testing, and Git work. This bundle does not add a service, database,
-or background monitor.
+## Quick start
 
-Use OpenCode 2.4.4 or later on Linux.
-
-## Install
-
-You need Bash, Python 3.11+, jq and GNU coreutils. The CLI inventory requires no
-model or inference; agent-driven investigation needs an available model.
-
-For the optional primary assistant, install `opencode.md` from
-[opencode-agents](https://github.com/christian-taillon/opencode-agents#optional-session-assistant).
-That project owns the profile, including its ordered permissions. The installer
-below installs only the helper, skill, and commands.
+**Requires:** Linux, OpenCode 2.4.4+, Bash, Python 3.11+, jq, and GNU coreutils.
 
 ```sh
-./install.sh
+./install.sh &&
+  ~/.config/opencode/skills/session-coordination/scripts/sessions overview
 ```
 
-The script copies the bundle into `~/.config/opencode` and stops if any
-destination already exists. Verify the profile and commands in the intended
-project. Do not restart or reload the shared server while sessions are active.
+The installer copies the helper, skill, and commands to `~/.config/opencode` and
+refuses to overwrite an existing copy. See [Update or remove](#update-or-remove)
+if you already installed it.
 
-```sh
-~/.config/opencode/skills/session-coordination/scripts/sessions overview
-```
+The terminal inventory needs no model. In OpenCode, run `/session-status` with
+your current agent. For a dedicated coordination session, install and select
+the optional [`opencode` profile](https://github.com/christian-taillon/opencode-agents#optional-session-assistant).
 
-In OpenCode, `/session-status` invokes that fast path without loading the large
-investigation skill. Choose the `opencode` agent only when you want coordination.
-Installation/activation is separate from repository development; do not restart
-the managed service or overwrite an existing installation automatically.
+## Use
 
-### Update an existing installation
+| Goal | Command | What you get |
+| --- | --- | --- |
+| See what needs attention | `/session-status` or `/session-status --project Example --days 14` | Metadata only: activity, failures, and unseen outcomes |
+| Review a project | `/session-review Example API over the last week` | Recent requests, replies, blockers, and next actions |
+| Ask the owner for an update | `/session-act Ask ses_EXAMPLE for a read-only status. Do not edit or publish.` | A prompt sent to the existing session |
+| Continue work | `/session-act Continue ses_EXAMPLE. Commit allowed; do not push or merge.` | Admission status and a link to the owning session |
 
-Do not run `install.sh` over an existing copy. After review, publication and
-explicit install approval, run this **from the repository in Bash**. It stages
-the exact approved commit, backs up only replaced bundle files outside the
-repository, and replaces each file atomically. It does not change the checkout,
-custom agent, model, permissions or `opencode.json`, and does not reload services.
+For a handoff, give the exact session ID, the outcome you want, how to verify it,
+and what Git actions you authorize:
+
+> `/session-act` Continue `ses_EXAMPLE`: finish the parser migration and run the
+> parser tests. You may commit; do not push or merge. Report what changed, which
+> checks ran, and what remains.
+
+`/session-status` and `/session-review` are read-only. `/session-act` can send
+work; admission does not mean completion. Answer permission requests and forms
+in the owning client.
+
+### Inspect or plan cleanup from the terminal
+
+Use the `sessions` helper at the path in [Quick start](#quick-start):
+
+- **Find an exact ID:** `overview --json` shows IDs qualified by source and host,
+  timestamps, and coverage. The default text is a compact snapshot.
+- **Inspect a session:** `show ID` checks inbox, permissions, forms, and children.
+  Use `tail ID --turns 1` for recent messages and `delivery ID --branch NAME
+  --commit SHA` for local checkout and publication evidence.
+- **Plan cleanup:** `cleanup-plan --project Example --max 10` checks pending
+  input for a bounded batch. Before confirming exact IDs for `archive`, verify
+  completion, settled children, and applicable Git/PR evidence. `restore ID`
+  unhides a session; archiving leaves its pane, worktree, and branch in place.
+
+The quick inventory does not assess pending OpenCode input, work completion,
+or delivery. A successful run or a merged PR alone cannot establish that the
+whole task is finished. See the [session-coordination skill](skills/session-coordination/SKILL.md)
+for coverage limits, evidence checks, and the full routing procedure.
+
+## Other hosts and tools
+
+| Source | What the bundle supports |
+| --- | --- |
+| Remote OpenCode | Inspect or route work on a [configured server](#remote-opencode-setup). |
+| Herdr | Optional pane and agent presence snapshots in an authorized `HERDR_ENV=1` context. `--machine ID` or `--all-machines` selects saved machines. |
+| Claude Code | Active session metadata in overview; `claude review` and `claude show ID` include historical metadata. Use the Claude client to send messages. |
+| Codex | `codex capabilities` reports advertised CLI commands. Use the Codex client for session discovery and messaging. |
+
+### Remote OpenCode setup
+
+Add the authorized server to `~/.config/opencode/session-servers.json`, for
+example `{"build-host":"https://opencode.example.org"}`. Store only names and
+origins there. Use HTTPS or loopback HTTP and supply authentication through the
+native CLI’s `OPENCODE_PASSWORD` environment when needed.
+
+Start with `--server build-host recent` and keep the server prefix for `show`,
+`tail`, `review`, or actions on that session. A failed connection never falls
+back to local. Open links in a client connected to the named server; use that
+client for remote Git checks, archive/restore, or automation administration.
+
+## Safety
+
+- The optional coordinator profile cannot edit files or launch child agents.
+- Give the owning session explicit authority for commits, pushes, PRs, merges,
+  and cleanup. Use separate worktrees for concurrent writers.
+- Keep raw session output private. Redaction is best effort, and shell
+  permissions are not an operating-system sandbox.
+
+## Update or remove
+
+<details>
+<summary>Update an existing installation from an approved commit</summary>
+
+Run this from the repository in Bash after reviewing and approving the published
+commit. It backs up replaced files and updates each bundle file atomically.
+The installed agent profile and `opencode.json` are left alone.
 
 <!-- existing-install-update -->
 ```bash
@@ -92,11 +146,11 @@ done
 printf 'Installed %s; backup: %s\n' "$revision" "$backup"
 ```
 
-Then run the installed `sessions overview` path above and `/session-status` in
-OpenCode; no service reload. Before installation, only the repository executable
-`./skills/session-coordination/scripts/sessions overview` has the new behavior.
-The update leaves `agents/opencode.md` untouched. Update the profile separately
-from opencode-agents after comparing any local customization.
+Verify with the installed `sessions overview` and `/session-status`. No service
+reload is needed. Update the optional profile separately after comparing your
+local customizations.
+
+</details>
 
 To remove the bundle, delete only:
 
@@ -107,139 +161,13 @@ To remove the bundle, delete only:
 ~/.config/opencode/commands/session-status.md
 ```
 
-## Use
-
-| Goal | Command |
-| --- | --- |
-| Quick inventory | `/session-status` |
-| Narrow inventory | `/session-status --project Example --days 14` |
-| Inspect one session | Helper: `show ID`, then `tail ID --turns 1` if needed |
-| Explicit project review | `/session-review Example API over the last week` |
-| Plan a cleanup batch | Helper: `cleanup-plan --project Example --max 10` |
-| Confirmed archive only | Helper: `archive EXACT_ID…`; `restore EXACT_ID…` reverses it |
-| Ask a session for status | `/session-act Ask SESSION_ID for a read-only status. Do not edit or publish.` |
-| Continue owned work | `/session-act Continue SESSION_ID. Commit allowed; do not push or merge.` |
-
-“Helper” means `~/.config/opencode/skills/session-coordination/scripts/sessions`,
-not a shell alias. `/session-status` and `/session-review` only read.
-`/session-act` asks when the target, outcome, or
-authority is missing. A suggestion is not permission to publish, merge, delete,
-or archive.
-
-Answer pending OpenCode permission prompts in the client. Do not turn them into
-another instruction.
-
-### Remote OpenCode servers
-
-For an existing, authorized connection, add its origin to the local
-`~/.config/opencode/session-servers.json`, for example
-`{"build-host":"https://opencode.example.org"}`. Keep the file local; it contains
-only names and HTTPS origins (loopback HTTP is also accepted). Supply any
-authentication through the native CLI's `OPENCODE_PASSWORD` environment as
-appropriate for that host. The helper does not store or print the password.
-
-Use `sessions --server build-host recent`, then the same prefix with `show`,
-`tail`, `review`, `checkout`, `send`, `start`, or `wait`. The helper checks the
-remote server version and never falls back to local after a connection failure.
-Its session links require the correct server in the client; for a terminal it
-prints `opencode --server URL -s ID`. Remote Git, archive/restore, and
-automation administration are not helper operations. Use the owning client
-for Git evidence and `/automation` or Desktop for requested schedules.
-
-## Quick inventory versus investigation
-
-`overview [--json] [--days 14] [--max 20] [--project TEXT]` reads bounded recent
-OpenCode metadata plus active work. It groups by host/project and flags native
-running, failed/interrupted, unowned-run and unseen-outcome evidence. It never
-reads transcripts, checks every root's input, traverses directories, calls Git/
-GitHub, or invokes inference. Work and delivery are **not assessed**. Native
-pending input is unknown until targeted inspection; unseen is not an open task.
-
-JSON schema version 1 includes exact source/host-qualified identities, timestamps,
-coverage, limits and partial failures. Text hides ID lists and stays compact.
-Attention totals count matched metadata/presence, not unique agents. Text gives
-last-active metadata age (`?` when unknown), reported vendor state, child evidence
-separately from root execution, and a source-appropriate inspection action.
-Text shows at most three attention rows per group (one quiet row otherwise);
-JSON retains the selected rows and exact IDs without this display collapse.
-Limits: five 100-record pages, at most 12 missing active records and 12 parents;
-four-second native deadline. No persistent cache or inventory state is written.
-Snapshots are non-atomic and bounded, not a complete historical audit.
-
-Optional Herdr presence uses one-shot CLI snapshots only inside an authorized
-`HERDR_ENV=1` caller. Otherwise: **Herdr unavailable in this execution context.**
-`--machine PROFILE_ID` selects a saved machine; `--all-machines` snapshots local
-plus at most four enabled saved profiles concurrently (1.2-second timeouts).
-No socket probing, reconnect, server start or cached remote truth. Herdr's
-recognized blocked UI is not native permission/form evidence. Explicit session
-references can correlate on the same machine; matching directories cannot.
-
-Explicit `show`, `tail`, `review` and `delivery` add pending inputs, bounded
-replies, context estimates and attributed Git/remote evidence only as requested.
-See the [lazy skill](skills/session-coordination/SKILL.md) for procedures. A
-successful run is not whole-task completion; missing evidence stays unknown.
-
-Detailed review records server identity at scan/refresh, input/history timestamps,
-evidence level and a conservative cleanup gate. A restart refreshes selected
-native execution/input evidence; unchanged terminal history is reused while
-running progress is refreshed. Unrefreshed triage is not current truth after a
-server change. To continue an interrupted review,
-reuse timestamped investigation and `show EXACT_ID` only for affected sessions.
-
-Reports use one record per exact ID, grouped by project, with separate execution,
-work, delivery and cleanup evidence. Only targeted completion, pending-input,
-settled-child and applicable Git/PR checks qualify a verified archive proposal;
-triage and a merged PR alone do not. Explicit owner handoffs need a source message
-and inspection of the recipient; fork ancestry or a shared directory is not one.
-
-`cleanup-plan --project TEXT --max 10 [--offset N]` checks pending-input counts
-for a bounded native batch and up to eight known children per root. It reports
-remaining coverage; errors are unknown, never empty. Completion, other children
-and delivery need targeted review before proposing exact IDs for confirmation.
-The inspected OpenCode v2.2.6 schema defines inbox entries as enqueued work **not
-yet delivered**, so inbox length counts pending items, not consumed history.
-No automatic archive. Archive does not close a pane, stop a process, or remove
-a worktree/branch. Historical audit counts are not current truth.
-
-## Vendor discovery limits
-
-Overview calls the previously inspected native `claude agents --json` contract
-directly, with **no repeated capability probing**, `--all` or history scan.
-It validates active interactive/background session shape, rejecting definitions.
-Its source deadline is two seconds. Deeper explicit
-`claude review` / `claude show EXACT_ID` retain the existing metadata-only
-`--all` listing; `codex capabilities` retains explicit capability discovery.
-
-Claude review is **metadata only**: interactive/background identity, separate
-CLI/conversation IDs, reported state, as-of UTC, and explicit unknowns. It does
-not read transcripts or establish liveness, completion, pending approvals,
-context use, or quota. Codex reports installed CLI capabilities only; an
-advertised queue command is not bundle support or runtime qualification. The
-inspected Codex `agents` interface is a TUI, not a bounded JSON list; overview
-reports the gap and performs no Codex discovery/history scan.
-
-Existing-session messaging is currently unsupported. `/session-act` returns a
-client handoff for vendor targets; it never substitutes a worker or resume call.
-`sessions claude send ID` returns unsupported without sending or reading stdin.
-Bounded delegation belongs to Switchboard, not another execution adapter here.
-
-## Safety
-
-- The coordinator cannot edit files or launch child agents.
-- Commits, pushes, pull requests, merges, and cleanup each need explicit
-  authority. The owning session performs them.
-- Two sessions must not write to the same checkout.
-- Redaction catches common credential shapes. It is not a secret scanner, so do
-  not publish raw session output.
-- Shell permission is not an operating-system sandbox. Keep your existing deny
-  rules for force-push, reset, and sudo.
-
 ## Develop
 
 ```sh
 uv run tests/test_config.py
 uv run tests/test_inventory.py
-bash -n install.sh skills/session-coordination/scripts/sessions
+sh -n install.sh
+bash -n skills/session-coordination/scripts/sessions
 shellcheck -S warning install.sh skills/session-coordination/scripts/sessions
 git diff --check
 ```
