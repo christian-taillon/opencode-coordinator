@@ -32,6 +32,7 @@ older candidates outside the detailed selection: a free-text question there may
 matter more than a newer successful run. Interpret those questions semantically;
 do not infer completion from a regex. By default expand at most three relevant
 rows with `tail` or delivery checks when a clipped/absent reply is insufficient.
+Pending input on uninspected children or deeper descendants stays unknown.
 For an explicitly requested full audit, inspect bounded batches and report
 remaining coverage rather than labeling uninspected sessions complete.
 

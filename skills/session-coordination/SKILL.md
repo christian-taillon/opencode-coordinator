@@ -119,7 +119,9 @@ recent requests/replies, selected/last-used models, last-request context estimat
 and capacity, execution state, pending forms/permissions, inbox counts, and
 suggested inspection actions. The timestamp includes timezone. Coverage/caps are
 explicit, distinguishing scanned/detailed/unscanned roots. Pending input is
-checked on up to eight live children per root. One final active snapshot refreshes
+checked on up to eight live direct children per root. Deeper descendants are
+outside this check; their pending input stays unknown until inspected.
+One final active snapshot refreshes
 changing selected rows and their replies/input; it is non-atomic, not continuous
 monitoring. A failed refresh is unknown. Run start and latest message progress
 are separate; a long run is not automatically stalled. Other children, capped
@@ -272,6 +274,10 @@ unsolicited notification is created.
 The target keeps its agent, model, directory, and permissions unless the user
 asks to change them (`session.switchAgent`, `session.switchModel`).
 Report the exact ID, `opencode://session/ID`, and the helper's terminal fallback.
+After an uncertain admission, inspect the original inbox and recent history
+before retrying. For direct native API callers, reuse the original caller-supplied
+message ID and payload if one was provided; generating a different ID can send
+the request a second time.
 
 **New session:** prefer the guarded helper:
 

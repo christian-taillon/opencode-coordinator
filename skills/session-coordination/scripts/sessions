@@ -321,7 +321,7 @@ review_row() {
           permissions: (if $p[0].data != null then [$p[0].data[] | {action, resources: (.resources | map(txt(100)))}] else null end),
           forms: (if $f[0].data != null then [$f[0].data[] | {id, title: (.title | txt(100))}] else null end),
           child_blockers: $child, children_not_inspected: ($r.children_in_window - ($child | length)),
-          child_coverage: "Pending input checked on at most eight live children; other children not qualified",
+           child_coverage: "Pending input checked on at most eight live direct children; other children and deeper descendants are unknown",
           work_completion: "unknown; assess the session-reported reply, not the execution outcome",
           work_status: {state: (if $attention == "needs-user" then "needs-your-decision"
             elif $attention == "running" or $attention == "queued" or $attention == "unanswered" then "unfinished" else "unknown" end),
