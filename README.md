@@ -7,25 +7,25 @@ The coordinator finds the session that owns the work. That session does the
 editing, testing, and Git work. This bundle does not add a service, database,
 or background monitor.
 
-Built for OpenCode v2.2.5–2.2.6 on Linux. No daemon, database or task tracker.
+Use OpenCode 2.4.4 or later on Linux.
 
 ## Install
 
 You need Bash, Python 3.11+, jq and GNU coreutils. The CLI inventory requires no
 model or inference; agent-driven investigation needs an available model.
 
-Review `agents/opencode.md` first. Its default model is
-`openai/gpt-6-luna#medium`; change that if your provider does not offer it.
-Installation does not change your default agent, `opencode.json`, or existing
-permissions.
+For the optional primary assistant, install `opencode.md` from
+[opencode-agents](https://github.com/christian-taillon/opencode-agents#optional-session-assistant).
+That project owns the profile, including its ordered permissions. The installer
+below installs only the helper, skill, and commands.
 
 ```sh
 ./install.sh
 ```
 
 The script copies the bundle into `~/.config/opencode` and stops if any
-destination already exists. OpenCode discovers the new files without a server
-restart. Do not start a second OpenCode server.
+destination already exists. Verify the profile and commands in the intended
+project. Do not restart or reload the shared server while sessions are active.
 
 ```sh
 ~/.config/opencode/skills/session-coordination/scripts/sessions overview
@@ -95,15 +95,12 @@ printf 'Installed %s; backup: %s\n' "$revision" "$backup"
 Then run the installed `sessions overview` path above and `/session-status` in
 OpenCode; no service reload. Before installation, only the repository executable
 `./skills/session-coordination/scripts/sessions overview` has the new behavior.
-The update deliberately leaves `agents/opencode.md` untouched. Default attention
-routing needs a separately reviewed **body-only** merge from the repository's
-agent instructions; preserve the complete installed YAML frontmatter (including
-model and ordered permissions) and any other custom instructions.
+The update leaves `agents/opencode.md` untouched. Update the profile separately
+from opencode-agents after comparing any local customization.
 
 To remove the bundle, delete only:
 
 ```text
-~/.config/opencode/agents/opencode.md
 ~/.config/opencode/skills/session-coordination/
 ~/.config/opencode/commands/session-review.md
 ~/.config/opencode/commands/session-act.md
@@ -131,6 +128,23 @@ or archive.
 
 Answer pending OpenCode permission prompts in the client. Do not turn them into
 another instruction.
+
+### Remote OpenCode servers
+
+For an existing, authorized connection, add its origin to the local
+`~/.config/opencode/session-servers.json`, for example
+`{"build-host":"https://opencode.example.org"}`. Keep the file local; it contains
+only names and HTTPS origins (loopback HTTP is also accepted). Supply any
+authentication through the native CLI's `OPENCODE_PASSWORD` environment as
+appropriate for that host. The helper does not store or print the password.
+
+Use `sessions --server build-host recent`, then the same prefix with `show`,
+`tail`, `review`, `checkout`, `send`, `start`, or `wait`. The helper checks the
+remote server version and never falls back to local after a connection failure.
+Its session links require the correct server in the client; for a terminal it
+prints `opencode --server URL -s ID`. Remote Git, archive/restore, and
+automation administration are not helper operations. Use the owning client
+for Git evidence and `/automation` or Desktop for requested schedules.
 
 ## Quick inventory versus investigation
 

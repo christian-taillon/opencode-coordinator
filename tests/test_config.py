@@ -6,7 +6,6 @@
 
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
-import fnmatch
 import json
 import os
 from pathlib import Path
@@ -31,50 +30,6 @@ def frontmatter(path):
 
 
 class BundleContracts(unittest.TestCase):
-    def test_primary_and_ordered_permissions(self):
-        agent, body = frontmatter(ROOT / "agents/opencode.md")
-        self.assertEqual(agent["mode"], "primary")
-        self.assertRegex(agent["model"], r"^[^/\s#]+/[^\s#]+(?:#[^\s#]+)?$")
-        self.assertLessEqual(len(body.split()), 260)
-        self.assertIn("Use `/session-review` reporting rules.", body)
-        rules = agent["permissions"]
-        self.assertEqual(rules[0], {"action": "*", "resource": "*", "effect": "deny"})
-        for rule in rules:
-            self.assertEqual(set(rule), {"action", "resource", "effect"})
-            self.assertIn(rule["effect"], {"allow", "ask", "deny"})
-
-        def effect(action, resource):
-            return next(
-                (
-                    r["effect"]
-                    for r in reversed(rules)
-                    if fnmatch.fnmatchcase(action, r["action"])
-                    and fnmatch.fnmatchcase(resource, r["resource"])
-                ),
-                "ask",
-            )
-
-        for action in ("edit", "subagent", "execute"):
-            self.assertEqual(effect(action, "*"), "deny")
-        self.assertEqual(effect("skill", "session-coordination"), "allow")
-        self.assertEqual(effect("skill", "customize-opencode"), "deny")
-        for command in (
-            "git push --force origin",
-            "git push -f origin",
-            "git reset --hard HEAD",
-            "sudo ls",
-            "git commit -m fixture",
-            "git -C /project push origin",
-            "gh pr create --draft",
-            "gh pr merge 1",
-            "opencode service restart",
-            "opencode api session.remove --param sessionID=ses_example",
-        ):
-            self.assertEqual(effect("shell", command), "deny", command)
-        self.assertEqual(
-            effect("shell", "opencode api session.list --param limit=100"), "allow"
-        )
-
     def test_skill_is_lazy_and_helper_is_executable(self):
         skill, _ = frontmatter(ROOT / "skills/session-coordination/SKILL.md")
         self.assertEqual(skill["name"], "session-coordination")
@@ -98,12 +53,15 @@ class BundleContracts(unittest.TestCase):
         self.assertTrue(os.access(script, os.X_OK))
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "OPENCODE_CONFIG_DIR": ""}
+            dest = Path(home) / ".config/opencode"
+            profile = dest / "agents/opencode.md"
+            profile.parent.mkdir(parents=True)
+            profile.write_text("existing profile\n")
             subprocess.run(
                 [script], env=env, check=True, capture_output=True, text=True
             )
-            dest = Path(home) / ".config/opencode"
+            self.assertEqual(profile.read_text(), "existing profile\n")
             for relative in (
-                "agents/opencode.md",
                 "skills/session-coordination/SKILL.md",
                 "skills/session-coordination/scripts/sessions",
                 "skills/session-coordination/scripts/vendor_sessions.py",
@@ -1142,6 +1100,7 @@ class HelperContracts(unittest.TestCase):
         )
 
     def test_start_root_with_explicit_model_and_safe_admission(self):
+        prompt = "Inspect only; no edits, commits, or push.\n\n"
         output = self.run_helper(
             "start",
             "--directory",
@@ -1153,7 +1112,7 @@ class HelperContracts(unittest.TestCase):
             "--model",
             "example/family/selected#high",
             "-",
-            stdin="Inspect only; no edits, commits, or push.",
+            stdin=prompt,
         )
         self.assertIn("created ses_created", output)
         self.assertIn("Admitted is not completed", output)
@@ -1166,8 +1125,94 @@ class HelperContracts(unittest.TestCase):
         self.assertNotIn("permissions", body)
         self.assertNotIn("parentID", body)
         self.assertEqual(
-            next(c[2] for c in calls if c[0] == "session.prompt")["delivery"], "queue"
+            next(c[2] for c in calls if c[0] == "session.prompt"),
+            {"delivery": "queue", "text": prompt},
         )
+
+    def test_remote_send_stays_on_the_configured_server_and_never_falls_back(self):
+        self.environment["HOME"] = str(self.directory)
+        endpoints = self.directory / ".config/opencode/session-servers.json"
+        endpoints.parent.mkdir(parents=True)
+        url = "https://remote.example.invalid"
+        endpoints.write_text(json.dumps({"work": url}))
+        self.state["endpoint"] = url
+        self.state["server_info"] = {"hostname": "remote", "version": "2.4.4", "pid": 2}
+        self.write_state()
+
+        stdin = "Keep my wording exactly.\n\n"
+        output = self.run_helper(
+            "--server", "work", "send", "ses_root", "queue", "-", stdin=stdin
+        )
+        self.assertIn("opencode://session/ses_root", output)
+        self.assertIn(f"opencode --server {url} -s ses_root", output)
+        calls = self.read_state()["calls"]
+        self.assertEqual(calls[0][0], "server.info")
+        self.assertEqual(
+            calls[-1],
+            [
+                "session.prompt",
+                {"sessionID": "ses_root"},
+                {
+                    "delivery": "queue",
+                    "text": stdin,
+                },
+            ],
+        )
+
+        self.state["fail_operations"] = ["server.info"]
+        self.write_state()
+        error = self.run_helper(
+            "--server", "work", "send", "ses_root", "queue", "-", stdin=stdin, code=2
+        )
+        self.assertIn("cannot verify", error)
+        self.assertNotIn("fixture-failure-secret", error)
+        self.assertEqual(
+            [call[0] for call in self.read_state()["calls"]], ["server.info"]
+        )
+
+    def test_remote_start_checks_checkout_ownership_on_the_remote(self):
+        self.environment["HOME"] = str(self.directory)
+        endpoints = self.directory / ".config/opencode/session-servers.json"
+        endpoints.parent.mkdir(parents=True)
+        url = "https://remote.example.invalid"
+        endpoints.write_text(json.dumps({"work": url}))
+        self.state["endpoint"] = url
+        self.state["server_info"] = {"hostname": "remote", "version": "2.4.4", "pid": 2}
+        remote_dir = "/projects/other/subdir"
+        project = {"id": "fixture_project", "directory": "/projects/other"}
+        self.state["locations"] = {
+            path: {"directory": path, "project": project}
+            for path in (remote_dir, "/projects/other")
+        }
+        self.write_state()
+        args = (
+            "--server",
+            "work",
+            "start",
+            "--directory",
+            remote_dir,
+            "--agent",
+            "lead",
+            "--title",
+            "Remote check",
+            "-",
+        )
+        error = self.run_helper(*args, stdin="Read only.", code=2)
+        self.assertIn("ses_other is active in this checkout", error)
+        self.assertNotIn(
+            "session.create", [call[0] for call in self.read_state()["calls"]]
+        )
+
+        self.state["active"] = {}
+        self.write_state()
+        result = self.run_helper(*args, stdin="Read only.")
+        self.assertIn("created ses_created", result)
+        self.assertIn(f"opencode --server {url} -s ses_created", result)
+        created = next(
+            c[2] for c in self.read_state()["calls"] if c[0] == "session.create"
+        )
+        self.assertEqual(created["location"], {"directory": remote_dir})
+        self.assertEqual(created["agent"], "lead")
 
     def test_start_rejects_coordinators_and_same_checkout_owners(self):
         args = [

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compact views and guarded actions over the native OpenCode session API (v2.2.5).
+# Compact views and guarded actions over the native OpenCode session API.
 # Responses are buffered to files: piping large `opencode api` output can truncate it.
 set -euo pipefail
 umask 077
@@ -14,14 +14,29 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/oc-sessions.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 die() { echo "sessions: $*" >&2; exit 2; }
+connection=()
+server=""
+endpoint=""
+
 api() { # api OUT OPERATION [ARGS...]
   local out=$1
   shift
-  if ! timeout 30 opencode api "$@" >"$out" 2>"$TMP/err"; then
+  if ! timeout 30 opencode api "${connection[@]}" "$@" >"$out" 2>"$TMP/err"; then
     echo "sessions: opencode api $1 failed (details withheld; may contain sensitive data)" >&2
     return 1
   fi
 }
+
+navigation() {
+  local id=$1
+  printf 'opencode://session/%s\n' "$id"
+  if [[ -n $server ]]; then
+    printf 'Server %s; terminal: opencode --server %q -s %s\n' "$server" "$endpoint" "$id"
+  else
+    printf 'Terminal: opencode -s %s\n' "$id"
+  fi
+}
+
 target() { # target ID [peer-ok]: load into $TMP/g.json; refuse self and, unless peer-ok, other coordinators
   [[ $1 =~ ^ses_[A-Za-z0-9]+$ ]] || { echo "sessions: not a session ID: $1" >&2; return 1; }
   [[ -n $SELF && $1 == "$SELF" ]] && { echo "sessions: refusing to target this coordinator session ($1)" >&2; return 1; }
@@ -118,7 +133,9 @@ cmd_recent() {
   q -r --slurpfile rows "$TMP/rows.jsonl" '.data | keys[] as $id
     | select($rows | any(.id == $id) | not) | $id' "$TMP/active.json" | while read -r id; do
     if api "$TMP/ap.json" session.get --param sessionID="$id"; then
-      jq -c '.data' "$TMP/ap.json" >>"$TMP/rows.jsonl"
+      jq -c --arg search "$search" '.data
+        | select((.title // "" | ascii_downcase) | contains($search | ascii_downcase))' \
+        "$TMP/ap.json" >>"$TMP/rows.jsonl"
     else
       echo "sessions: active session $id could not be inspected" >&2
     fi
@@ -214,7 +231,8 @@ cmd_show() {
       ( $kids[0].data | select(length > 0)
         | "  children \(length)\(if length >= 100 then "+" else "" end):",
           (sort_by(-act)[0:8][] | "    \(.id)  \(act | ts)  \(state($active))  \(.agent // "-")  \(.title // "" | txt(70))") )
-  '
+   '
+  navigation "$id"
 }
 
 review_pending() {
@@ -631,7 +649,7 @@ cmd_tail() {
 cmd_send() {
   local peer=""
   [[ ${1:-} == --peer ]] && { peer="peer-ok"; shift; }
-  local id=${1:-} mode=${2:-} text
+  local id=${1:-} mode=${2:-}
   [[ $mode == queue || $mode == steer ]] || die "usage: send [--peer] ID queue|steer TEXT|-"
   target "$id" $peer || exit 2
   [[ $(jq -r '.data.time.archived // ""' "$TMP/g.json") == "" ]] || die "$id is archived; restore it first"
@@ -641,24 +659,85 @@ cmd_send() {
   if jq -e '.data | length > 0' "$TMP/send-perm.json" >/dev/null || jq -e '.data | length > 0' "$TMP/send-form.json" >/dev/null; then
     die "$id is waiting on a permission/form; answer it in the client, not with a prompt"
   fi
-  if [[ ${3:-} == - ]]; then text=$(cat); else text=${3:-}; fi
-  [[ -n ${text//[[:space:]]/} ]] || die "send: empty instruction"
+  if [[ ${3:-} == - ]]; then
+    cat >"$TMP/prompt" || return 1
+  else
+    printf '%s' "${3:-}" >"$TMP/prompt" || return 1
+  fi
+  grep -q '[^[:space:]]' "$TMP/prompt" || die "send: empty instruction"
   api "$TMP/active.json" session.active || exit 1
-  jq -n --arg text "$text" --arg delivery "$mode" '{text: $text, delivery: $delivery}' >"$TMP/body.json"
+  jq -n --rawfile text "$TMP/prompt" --arg delivery "$mode" '{text: $text, delivery: $delivery}' >"$TMP/body.json" || return 1
   if ! api "$TMP/r.json" session.prompt --param sessionID="$id" --data "$(cat "$TMP/body.json")"; then
     echo "sessions: admission uncertain for $id; inspect show/inbox before retrying" >&2
     return 1
   fi
-  q -r --slurpfile act "$TMP/active.json" --arg id "$id" "$JQ"'
+  if ! q -er --slurpfile act "$TMP/active.json" --arg id "$id" "$JQ"'
+    select(.data.id | type == "string" and startswith("msg_")) |
     "admitted \(.data.id) to \($id) as \(.data.delivery) at \(.data.time.created | ts); "
     + (if ($act[0].data // {})[$id]
        then "session is running, so it delivers at the \(if .data.delivery == "queue" then "next idle boundary" else "next safe step boundary" end)"
        else "session was idle, so delivery and execution start now" end)
-    + ". Admitted is not completed; verify with wait/tail."' "$TMP/r.json"
+    + ". Admitted is not completed; verify with wait/tail."' "$TMP/r.json"; then
+    echo "sessions: admission response not verified for $id; inspect show/inbox before retrying" >&2
+    return 1
+  fi
+  navigation "$id"
+}
+
+checkout_root() {
+  local dir=$1
+  if [[ -n $server ]]; then
+    api "$TMP/location.json" location.get --param "location[directory]=$dir" || return 1
+    jq -er 'if .project.id == "global" then .directory else .project.directory end
+       | select(type == "string" and startswith("/"))' "$TMP/location.json"
+  else
+    dir=$(realpath -m -- "$dir") || return 1
+    git -C "$dir" rev-parse --show-toplevel 2>/dev/null || printf '%s\n' "$dir"
+  fi
+}
+
+session_directory() {
+  jq -er '.data | .location.directory + (if .subpath then "/" + .subpath else "" end)
+    | select(startswith("/"))' "$1"
+}
+
+check_checkout() {
+  local checkout=$1 owner=${2:-} id other
+  api "$TMP/checkout-active.json" session.active || return 1
+  jq -r '.data | if type == "object" then keys[] else error("invalid active sessions") end' \
+    "$TMP/checkout-active.json" >"$TMP/checkout-ids" || return 1
+  while read -r id; do
+    [[ $id == "$SELF" || $id == "$owner" ]] && continue
+    api "$TMP/checkout-owner.json" session.get --param sessionID="$id" || return 1
+    other=$(session_directory "$TMP/checkout-owner.json") || return 1
+    other=$(checkout_root "$other") || return 1
+    [[ $checkout != "$other" ]] || die "$id is active in this checkout; use that session or a separate worktree"
+  done <"$TMP/checkout-ids"
+}
+
+cmd_checkout() {
+  local dir=${1:-} owner="" checkout
+  if [[ $dir =~ ^ses_[A-Za-z0-9]+$ ]]; then
+    owner=$dir
+    api "$TMP/checkout-session.json" session.get --param sessionID="$owner" || return 1
+    dir=$(session_directory "$TMP/checkout-session.json") || return 1
+  fi
+  [[ $# == 1 && $dir == /* ]] || die "usage: checkout ID|ABSOLUTE_DIRECTORY"
+  checkout=$(checkout_root "$dir") || return 1
+  check_checkout "$checkout" "$owner" || return 1
+  echo "No other active session was observed in this checkout (snapshot, not a lock)."
+  if [[ -n $server ]]; then
+    echo "Git status is not available through this connection; check it in the remote client before resuming write work."
+  elif git -C "$checkout" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git --no-optional-locks -C "$checkout" status --short --branch >"$TMP/checkout-status" 2>/dev/null || return 1
+    jq -Rr "$JQ"'redact' "$TMP/checkout-status"
+  else
+    echo "No local Git worktree found."
+  fi
 }
 
 cmd_start() {
-  local dir="" agent="" title="" model="" text="" input=0 id
+  local dir="" agent="" title="" model="" input=0 id checkout
   while (($#)); do
     case $1 in
       --directory) dir=${2:-}; shift ;;
@@ -670,25 +749,17 @@ cmd_start() {
     esac
     shift
   done
-  [[ $dir == /* && -d $dir && -n $agent && -n $title && $input == 1 ]] || die "start: existing absolute directory, agent, title, and stdin (-) required"
+  [[ $dir == /* && -n $agent && -n $title && $input == 1 ]] || die "start: existing absolute directory, agent, title, and stdin (-) required"
   [[ $agent != opencode ]] || die "start: never create another coordinator"
   [[ -z $model || $model =~ ^[^/[:space:]#]+/[^[:space:]#]+(#[^[:space:]#]+)?$ ]] || die "start: model must be provider/model#variant"
-  text=$(cat)
-  [[ -n ${text//[[:space:]]/} ]] || die "start: empty instruction"
-  # Native discovery includes all live roots/children; canonicalize to catch symlinks.
-  dir=$(realpath -- "$dir")
-  local checkout
-  checkout=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$dir")
-  api "$TMP/start-active.json" session.active || return 1
-  while read -r id; do
-    [[ $id == "$SELF" ]] && continue
-    api "$TMP/start-owner.json" session.get --param sessionID="$id" || return 1
-    local other
-    other=$(jq -r '.data | .location.directory + (if .subpath then "/" + .subpath else "" end)' "$TMP/start-owner.json")
-    other=$(realpath -m -- "$other")
-    other=$(git -C "$other" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$other")
-    [[ $checkout != "$other" ]] || die "start: $id is active in this checkout; use that session or a separate worktree"
-  done < <(jq -r '.data | keys[]' "$TMP/start-active.json")
+  cat >"$TMP/start-prompt"
+  grep -q '[^[:space:]]' "$TMP/start-prompt" || die "start: empty instruction"
+  if [[ -z $server ]]; then
+    [[ -d $dir ]] || die "start: local directory does not exist"
+    dir=$(realpath -- "$dir") || return 1
+  fi
+  checkout=$(checkout_root "$dir") || return 1
+  check_checkout "$checkout" || return 1
   jq -n --arg dir "$dir" --arg agent "$agent" --arg title "$title" --arg model "$model" '
     {location: {directory: $dir}, agent: $agent, title: $title}
     + (if $model != "" then ($model | capture("^(?<providerID>[^/]+)/(?<id>[^#]+)(?:#(?<variant>.+))?$")) as $m
@@ -699,7 +770,10 @@ cmd_start() {
   fi
   id=$(jq -er '.data.id | select(test("^ses_[A-Za-z0-9]+$"))' "$TMP/created.json") || return 1
   echo "created $id; creation is not task completion. If admission fails, inspect this ID before retrying."
-  cmd_send "$id" queue "$text"
+  if ! cmd_send "$id" queue - <"$TMP/start-prompt"; then
+    navigation "$id"
+    return 1
+  fi
 }
 
 cmd_archive() { # archive|restore: change archive state, then verify it
@@ -734,7 +808,7 @@ cmd_wait() {
   local id=${1:-} secs=${2:-300} rc=0
   [[ $secs =~ ^[0-9]+$ ]] && ((secs >= 1 && secs <= 1800)) || die "wait: seconds must be 1-1800"
   target "$id" peer-ok || exit 2
-  timeout "$secs" opencode api experimental.session.wait --param sessionID="$id" >"$TMP/w.json" 2>&1 || rc=$?
+  timeout "$secs" opencode api "${connection[@]}" experimental.session.wait --param sessionID="$id" >"$TMP/w.json" 2>&1 || rc=$?
   api "$TMP/active.json" session.active || exit 1
   api "$TMP/s.json" session.get --param sessionID="$id" || exit 1
   if ((rc == 124)); then echo "# still running after ${secs}s"; elif ((rc != 0)); then echo "# wait failed (exit $rc; sensitive details withheld)"; fi
@@ -744,7 +818,7 @@ cmd_wait() {
 
 cmd_server() {
   api "$TMP/info.json" server.info || exit 1
-  jq -r '"server \(.hostname) v\(.version) pid \(.pid) urls \(.urls | join(" "))"' "$TMP/info.json"
+  jq -r '"server \(.hostname) v\(.version) pid \(.pid)"' "$TMP/info.json"
 }
 
 usage() {
@@ -760,6 +834,7 @@ sessions delivery ID [--branch NAME] [--commit SHA] [--remote NAME] [--directory
 sessions show ID                     metadata, state, inbox, pending permissions/forms, children
 sessions tail ID [--turns 2] [--chars 900] [--tools]   bounded recent history
 sessions send [--peer] ID queue|steer TEXT|-           admit an instruction (- reads stdin)
+sessions checkout ID|ABSOLUTE_DIRECTORY               active checkout owners and local Git status
 sessions start --directory /abs --agent ID --title TITLE [--model provider/model#variant] -
                                     create an independent root and admit stdin; explicit authority only
 sessions archive [--running] ID... | restore ID...     change archive state and verify it
@@ -769,8 +844,32 @@ sessions claude capabilities|recent|review|show [EXACT_ID] [--max 20]
                                     read-only CLI metadata; unknown work/input/accounting stays unknown
 sessions codex capabilities          installed CLI discovery only; no queue/resume execution
 sessions claude send ID              unsupported; returns client handoff without sending
+sessions --server NAME recent|review|show|tail|send|checkout|start|wait|server ...
+                                    use a configured remote; overview's Herdr flags are separate
 EOF
 }
+
+if [[ ${1:-} == --server ]]; then
+  server=${2:-}
+  [[ $server =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $# -ge 3 ]] || die "usage: sessions --server NAME COMMAND"
+  shift 2
+  case $1 in
+    recent|review|show|tail|send|checkout|start|wait|server) ;;
+    *) die "this command is not supported on a remote server" ;;
+  esac
+  config=$HOME/.config/opencode/session-servers.json
+  endpoint=$(jq -er --arg name "$server" '.[$name] | strings' "$config" 2>/dev/null) ||
+    die "remote server is not configured in session-servers.json"
+  if ! [[ $endpoint =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ||
+          $endpoint =~ ^http://(localhost|127\.0\.0\.1):[0-9]+/?$ ]]; then
+    die "configured endpoint must be an HTTPS origin or a loopback HTTP origin; no embedded credentials"
+  fi
+  connection=(--server "$endpoint")
+  api "$TMP/remote-info.json" server.info || die "cannot verify the configured remote connection or authentication"
+  jq -e '.version | capture("^v?(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)$")
+    | [.major,.minor,.patch] | map(tonumber) | . >= [2,4,4]' "$TMP/remote-info.json" >/dev/null ||
+    die "remote server requires OpenCode 2.4.4 or later"
+fi
 
 sub=${1:-help}
 shift || true
@@ -787,6 +886,7 @@ case $sub in
   show) cmd_show "$@" ;;
   tail) cmd_tail "$@" ;;
   send) cmd_send "$@" ;;
+  checkout) cmd_checkout "$@" ;;
   start) cmd_start "$@" ;;
   archive | restore) cmd_archive "$sub" "$@" ;;
   wait) cmd_wait "$@" ;;

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Copy the coordinator into the standard OpenCode config directory.
-# Stops if any destination exists. Does not change models, permissions, or opencode.json.
+# Copy the helper and commands into the standard OpenCode config directory.
+# The optional assistant profile is installed separately from opencode-agents.
 set -eu
 unset CDPATH
 
@@ -14,7 +14,6 @@ if [ "$dest" != "$HOME/.config/opencode" ]; then
 fi
 
 for path in \
-  "$dest/agents/opencode.md" \
   "$dest/skills/session-coordination" \
   "$dest/commands/session-status.md" \
   "$dest/commands/session-review.md" \
@@ -27,8 +26,7 @@ do
   fi
 done
 
-mkdir -p "$dest/agents" "$dest/commands" "$dest/skills/session-coordination/scripts"
-install -m 644 "$root/agents/opencode.md" "$dest/agents/opencode.md"
+mkdir -p "$dest/commands" "$dest/skills/session-coordination/scripts"
 install -m 644 "$root/skills/session-coordination/SKILL.md" \
   "$dest/skills/session-coordination/SKILL.md"
 install -m 755 "$root/skills/session-coordination/scripts/sessions" \
@@ -40,6 +38,6 @@ install -m 644 "$root/skills/session-coordination/scripts/inventory.py" \
 install -m 644 "$root/commands/session-status.md" "$root/commands/session-review.md" "$root/commands/session-act.md" \
   "$dest/commands/"
 
-printf 'Installed the coordinator into %s\n' "$dest"
-printf 'Choose an available model in agents/opencode.md before first use if needed.\n'
+printf 'Installed the session helper and commands into %s\n' "$dest"
+printf 'Optional assistant profile: https://github.com/christian-taillon/opencode-agents#optional-session-assistant\n'
 printf 'Fast status: %s/skills/session-coordination/scripts/sessions overview\n' "$dest"

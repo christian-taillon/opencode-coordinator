@@ -3,7 +3,8 @@ description: Review active and recent sessions, delivery evidence, and recommend
 subagent: false
 ---
 
-Review OpenCode sessions on the shared managed server. This command is read-only;
+Review OpenCode sessions on the shared managed server or an explicitly selected
+configured remote. This command is read-only;
 it does not authorize sending prompts, starting work, replying to permissions,
 archiving, or Git changes. Keep the current agent and model.
 
@@ -18,6 +19,9 @@ native delivery checks against vendor IDs or launch a worker to obtain status.
 Otherwise follow the unchanged OpenCode workflow below.
 
 Run `~/.config/opencode/skills/session-coordination/scripts/sessions review`.
+For a configured remote use `sessions --server NAME review` and qualify IDs with
+that server. Use the same prefix for subsequent `show` or `tail` calls. Remote
+Git and delivery evidence must come from the owning client.
 Default: last 48 hours plus active work, scan up to 50 roots before selecting at
 most 10 for detail, and one bounded final refresh. `--hours`, `--match`, `--max`,
 and `--scan-max` narrow or expand scope. Pass literal, quoted arguments through

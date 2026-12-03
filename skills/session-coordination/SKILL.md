@@ -7,8 +7,10 @@ description: Coordinate OpenCode sessions through the native API, review Claude 
 
 Use the installed executable directly, not an alias:
 `~/.config/opencode/skills/session-coordination/scripts/sessions help`.
-It calls the shared managed server, paginates, redacts common credential shapes,
-and refuses to target `$OPENCODE_SESSION_ID`. Reuse unchanged evidence.
+It calls the shared managed server by default, paginates, redacts common
+credential shapes, and refuses to direct `$OPENCODE_SESSION_ID`. Reuse unchanged
+evidence. Invoke the helper directly; if the agent asks for a shell permission,
+use the native approval flow.
 
 ## Retrieval levels
 
@@ -205,7 +207,25 @@ Judge progress from `tail` (final reply, open questions, remaining work),
 implementation from Git, and delivery from GitHub/CI, checking only what the
 question needs.
 
-## Raw API
+## Configured remote OpenCode servers
+
+Use `sessions --server NAME recent`, then `show ID` (and `tail ID --turns 1`
+only as needed) with the same prefix. `review`, `checkout`, `send`, `start`,
+`wait`, and `server` also take the prefix. The server name and exact ID together
+identify the target. The helper resolves names from the user's local
+`~/.config/opencode/session-servers.json` and uses native `opencode api --server`.
+It does not read Desktop's client storage or turn Herdr profiles into OpenCode
+connections. Names not configured locally and authentication failures stop the action.
+
+Use `opencode://session/ID` on a supported client connected to the owning server.
+The helper prints the terminal fallback with the explicit server for remote
+targets. The native CLI handles authentication through its documented environment;
+never ask for or include credentials in prompts, arguments, endpoint URLs,
+configuration examples, or reports. Git and delivery evidence are local-only in
+this helper. Remote ownership checks use the server's location metadata; verify
+remote Git status separately before sending write work.
+
+## Raw API (for operators with direct API permission)
 
 - Write `opencode api … > /tmp/opencode/x.json` and run `jq` on the file;
   piping large output truncates it. Do not use `opencode session list` (it is
@@ -237,10 +257,11 @@ unsolicited notification is created.
    plausible, report the likeliest, name the others, and ask before acting.
 2. Run `show`. Do not proceed if it is `SELF`, archived (restore it only if
    asked), or blocked on permissions or forms. Note its inbox and running state.
-3. For code work, run `git -C DIR status -sb`. Two sessions must never write to
-   one working tree at the same time.
-4. Send one self-contained instruction: objective, scope, acceptance, and exact
-   authority (for example, "commit and push allowed; do not merge"):
+3. For code work, use `checkout ID` or `checkout ABSOLUTE_DIRECTORY` for a
+   snapshot of active checkout owners and local Git status. Two sessions must
+   never write to one working tree at the same time.
+4. Forward the user's request with only the additional context and exact
+   authority it needs (for example, "commit and push allowed; do not merge"):
    `~/.config/opencode/skills/session-coordination/scripts/sessions send ID queue - <<'EOF' … EOF`. `queue` waits for an idle boundary and is
    the default. `steer` delivers at the next safe step; use it only for an
    explicit redirect.
@@ -250,6 +271,7 @@ unsolicited notification is created.
 
 The target keeps its agent, model, directory, and permissions unless the user
 asks to change them (`session.switchAgent`, `session.switchModel`).
+Report the exact ID, `opencode://session/ID`, and the helper's terminal fallback.
 
 **New session:** prefer the guarded helper:
 
@@ -313,12 +335,25 @@ with read-only `gh`. Queue failures back with check names and a short log
 excerpt. Ask the session to merge only when merging is separately authorized
 and required checks pass.
 
-## Goals and schedules
+## Native automations (OpenCode 2.4.4+)
 
-Use only when delegated. Goal: `session.command --param sessionID=ID --data
-'{"name":"goal","text":"<objective>"}'`. Schedules: `experimental.schedule.*`;
-read `Schedule.CreatePayload` in `opencode api GET /openapi.json` first. Report
-anything you create. Never poll in loops.
+Use `/automation` or Desktop Automations only on request. List existing jobs
+first. Check the selected host, authentication, project, exact target session,
+time zone, and time or expiry. Prefer a one-time prompt addressed to the owning
+session. On 2.4.4 an `ask` rule does not guarantee a prompt for automation
+mutations. Respect the installed agent's rules; when it can only list jobs,
+hand management back to the user in the native client. If the job or target is
+outside the calling project's accessible scope, use the owning project or the
+connected Desktop view.
+
+For monitoring, use a finite native Code Mode condition only when an authorized
+read-only tool exposes the relevant evidence. Stop on the requested outcome,
+set an expiry, and wake the model only when there is something to report. Code
+Mode `send` targets the creating session by default; use that owning session
+when appropriate. An MCP event trigger requires an advertised event from a
+configured server. A session becoming idle does not establish completion.
+If no suitable evidence or event is exposed, report the missing capability.
+Do not substitute repeated model prompts or unattended shell polling.
 
 ## Report
 

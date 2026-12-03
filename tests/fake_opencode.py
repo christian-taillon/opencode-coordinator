@@ -11,6 +11,14 @@ def main():
     args = sys.argv[1:]
     if len(args) < 2 or args[0] != "api":
         sys.exit("fixture accepts only native API operations")
+    state_path = Path(os.environ["COORD_TEST_STATE"])
+    state = json.loads(state_path.read_text())
+    if args[1] == "--server":
+        if args[2] != state.get("endpoint"):
+            sys.exit("unexpected server endpoint")
+        args = args[:1] + args[3:]
+    elif "endpoint" in state:
+        sys.exit("expected explicit server on every API call")
     operation, params, body = args[1], {}, {}
     for index in range(2, len(args), 2):
         flag, value = args[index : index + 2]
@@ -21,8 +29,6 @@ def main():
             body = json.loads(value)
         else:
             sys.exit(f"unexpected fixture flag: {flag}")
-    state_path = Path(os.environ["COORD_TEST_STATE"])
-    state = json.loads(state_path.read_text())
     state["calls"].append([operation, params, body])
     events = state.get("operation_events", {}).get(operation, [])
     if events:
@@ -38,6 +44,8 @@ def main():
         result = state.get(
             "server_info", {"hostname": "fixture-host", "version": "2.2.5", "pid": 1}
         )
+    elif operation == "location.get":
+        result = state["locations"][params["location[directory]"]]
     elif operation == "session.active":
         result = {"data": state["active"]}
     elif operation == "session.list":
